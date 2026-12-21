@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Master Arcade</title>
+<style>
+:root{--bg:#080a1c;--a:#4ea8ff;--b:#a45cff;--gold:#ffd25e}
+*{box-sizing:border-box;margin:0;padding:0}
+body{min-height:100vh;background:radial-gradient(circle at 15% 0,#4ea8ff33,transparent 45%),radial-gradient(circle at 90% 20%,#a45cff33,transparent 45%),var(--bg);color:#eef1ff;font-family:"Segoe UI",system-ui,sans-serif}
+main{max-width:1100px;margin:auto;padding:18px}
+header{display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center}
+h1{font-style:italic;background:linear-gradient(90deg,var(--a),var(--b));-webkit-background-clip:text;background-clip:text;color:transparent}
+h2{margin:24px 0 10px}
+.glass{background:#ffffff0f;border:1px solid #ffffff24;border-radius:18px;padding:16px;backdrop-filter:blur(10px)}
+button,input{font:inherit;color:#fff;border-radius:12px;border:1px solid #ffffff30;padding:9px 14px}
+input{background:#ffffff12;width:100%;margin-top:14px}
+button{background:#ffffff14;cursor:pointer;margin:3px;font-weight:600}
+button.main,button.on{background:linear-gradient(120deg,var(--a),var(--b))}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px}
+.card{display:flex;flex-direction:column;gap:6px;transition:.25s}.card:hover{transform:translateY(-5px);box-shadow:0 12px 30px #a45cff44}
+.thumb{height:100px;border-radius:12px;display:grid;place-items:center;font-size:3.2rem}
+.card small{color:var(--gold)}.card .row{margin-top:auto;display:flex}.card .main{flex:1}
+#stage{text-align:center;position:relative;width:min(100%,calc((100vh - 170px)*.8));min-width:280px;margin:10px auto}
+canvas{width:100%;aspect-ratio:4/5;display:block;border-radius:18px;background:#10142e;touch-action:none;border:1px solid var(--a)}
+#over{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:8px;padding:20px;background:#080a1ce8;border-radius:18px}
+#toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#1b2050;border:1px solid var(--gold);border-radius:30px;padding:10px 20px;display:none;z-index:5}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<div id="toast"></div>
+<script>
+"use strict";
+/* ===== Saved profile ===== */
+const DEF={name:"Player",xp:0,coins:0,best:{},fav:[],recent:[],plays:{},hist:[],ach:[],daily:"",themes:[0],theme:0,mute:false};
+let S=JSON.parse(JSON.stringify(DEF));
+try{Object.assign(S,JSON.parse(localStorage.getItem("masterArcade")||"{}"))}catch(e){}
+const save=()=>{try{localStorage.setItem("masterArcade",JSON.stringify(S))}catch(e){}};
+const THEMES=[["Neon",0,"#4ea8ff","#a45cff","#080a1c"],["Sunset",200,"#ff8a4e","#ff4e9a","#1c0b14"],["Emerald",400,"#2ee6a8","#2aa8c9","#05160f"]];
+const theme=()=>["--a","--b","--bg"].forEach((v,i)=>document.documentElement.style.setProperty(v,THEMES[S.theme][i+2]));
+const level=()=>1+Math.floor(S.xp/200),total=()=>Object.values(S.plays).reduce((a,b)=>a+b,0);
+const ACH=[["First game",()=>total()>=1],["Explorer: try 5 games",()=>Object.keys(S.plays).length>=5],["Regular: 25 plays",()=>total()>=25],["Reach level 5",()=>level()>=5],["Hold 500 coins",()=>S.coins>=500]];
+
+/* ===== Sound ===== */
+let AC;
+function beep(f=440,d=.1,type="square"){if(S.mute)return;try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();AC.resume();const o=AC.createOscillator(),g=AC.createGain(),t=AC.currentTime;o.type=type;o.frequency.value=f;g.gain.setValueAtTime(.08,t);g.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(g).connect(AC.destination);o.start(t);o.stop(t+d)}catch(e){}}
+
+/* ===== Drawing and input helpers ===== */
+let cv,x,cur,game,state="",score=0,diff=1,keys={},ptr=null;
+const rnd=(a,b)=>a+Math.random()*(b-a),ri=n=>Math.random()*n|0;
+const rect=(a,b,w,h,c)=>{x.fillStyle=c;x.fillRect(a,b,w,h)};
+const circle=(a,b,r,c)=>{x.fillStyle=c;x.beginPath();x.arc(a,b,r,0,6.283);x.fill()};
+const text=(t,a,b,s=20,c="#fff")=>{x.fillStyle=c;x.font=`bold ${s}px system-ui`;x.textAlign="center";x.textBaseline="middle";x.fillText(t,a,b)};
+const axis=()=>(keys.ArrowRight||keys.KeyD?1:0)-(keys.ArrowLeft||keys.KeyA?1:0);
+const arrow=k=>({ArrowLeft:[-1,0],KeyA:[-1,0],ArrowRight:[1,0],KeyD:[1,0],ArrowUp:[0,-1],KeyW:[0,-1],ArrowDown:[0,1],KeyS:[0,1]})[k];
+const action=k=>k==="Space"||k==="Enter";
+
+/* ===== Games: each has init, draw and its own update / key / tap ===== */
+const GAMES=[
+{id:"space",name:"Space Shooter",cat:"Action",icon:"🚀",hard:"Medium",desc:"Blast falling invaders before they land.",help:"Arrows or A/D, or drag. You fire automatically. 3 lives.",
+ init(){this.p=200;this.b=[];this.e=[];this.t=0;this.cool=0;this.lives=3},
+ update(dt){this.p=Math.max(20,Math.min(380,ptr?ptr.x:this.p+axis()*320*dt));
+  if((this.cool-=dt)<0){this.b.push({x:this.p,y:440});this.cool=.25;beep(900,.03)}
+  if((this.t-=dt)<0){this.e.push({x:rnd(25,375),y:-20,v:rnd(60,100)*(1+diff*.35)+score/40});this.t=1-diff*.2}
+  for(const b of this.b)b.y-=500*dt;
+  for(const e of this.e){e.y+=e.v*dt;for(const b of this.b)if(!e.dead&&Math.hypot(e.x-b.x,e.y-b.y)<20){e.dead=true;b.y=-99;score+=10;beep(200,.1,"sawtooth")}
+   if(!e.dead&&(e.y>500||Math.hypot(e.x-this.p,e.y-460)<30)){e.dead=true;this.lives--;beep(90,.3,"sawtooth")}}
+  this.b=this.b.filter(b=>b.y>0);this.e=this.e.filter(e=>!e.dead);if(this.lives<=0)finish()},
+ draw(){for(const b of this.b)rect(b.x-2,b.y,4,12,"#ffd25e");for(const e of this.e)text("👾",e.x,e.y,32);text("🚀",this.p,460,38);text("❤".repeat(Math.max(0,this.lives)),350,24,18,"#ff5c7a")}},
+{id:"runner",name:"Endless Runner",cat:"Adventure",icon:"🏃",hard:"Medium",desc:"Jump the spikes as the pace climbs.",help:"Space, Up or tap to jump. You can double jump.",
+ init(){this.y=0;this.v=0;this.j=0;this.o=[];this.t=1;this.s=0},
+ jump(){if(this.j<2){this.v=520;this.j++;beep(500,.1)}},
+ key(k){if(action(k)||k==="ArrowUp")this.jump()},tap(){this.jump()},
+ update(dt){const speed=220+diff*60+this.s*4;this.s+=dt;score=Math.floor(this.s*10);this.v-=1500*dt;this.y=Math.max(0,this.y+this.v*dt);if(!this.y){this.j=0;this.v=0}
+  if((this.t-=dt)<0){this.o.push({x:420,h:rnd(25,55)});this.t=rnd(1,1.8)-diff*.15}
+  for(const o of this.o){o.x-=speed*dt;if(Math.abs(o.x-70)<22&&this.y<o.h-6)finish()}this.o=this.o.filter(o=>o.x>-30)},
+ draw(){rect(0,400,400,100,"#2a2f66");for(const o of this.o){x.fillStyle="#ff5c7a";x.beginPath();x.moveTo(o.x-15,400);x.lineTo(o.x,400-o.h);x.lineTo(o.x+15,400);x.fill()}rect(55,366-this.y,30,34,"#4ee8c8");circle(77,376-this.y,4,"#000")}},
+{id:"car",name:"Car Racing",cat:"Sports",icon:"🏎️",hard:"Easy",desc:"Weave through three lanes of traffic.",help:"Left and Right, or tap a side of the road, to change lane.",
+ init(){this.lane=1;this.px=200;this.o=[];this.t=0;this.s=0},
+ move(d){this.lane=Math.max(0,Math.min(2,this.lane+d));beep(300,.05)},
+ key(k){const a=arrow(k);if(a&&a[0])this.move(a[0])},tap(a){this.move(a<200?-1:1)},
+ update(dt){this.s+=dt;score=Math.floor(this.s*12);this.px+=(100+this.lane*100-this.px)*Math.min(1,dt*14);
+  if((this.t-=dt)<0){this.o.push({l:ri(3),y:-50});this.t=Math.max(.45,1.1-diff*.18-this.s*.008)}
+  for(const o of this.o){o.y+=(230+diff*70+this.s*5)*dt;if(Math.abs(o.y-420)<60&&Math.abs(100+o.l*100-this.px)<45)finish()}this.o=this.o.filter(o=>o.y<560)},
+ draw(){rect(50,0,300,500,"#333a55");for(let i=-1;i<9;i++)for(const l of [150,250])rect(l-3,i*70+(this.s*300)%70,6,36,"#fff8");
+  const car=(a,b,c)=>{rect(a-24,b-36,48,72,c);rect(a-17,b-18,34,18,"#bfe3ff");for(const i of [-30,18]){rect(a-29,b+i,6,16,"#000");rect(a+23,b+i,6,16,"#000")}};
+  for(const o of this.o)car(100+o.l*100,o.y,"#ff5c7a");car(this.px,420,"#ffd25e")}},
+{id:"basket",name:"Basketball Stars",cat:"Sports",icon:"🏀",hard:"Medium",desc:"Time your throw as the aim swings.",help:"Tap or press Space when the aim line points where you want. 10 shots.",
+ init(){this.n=10;this.t=0;this.h=200;this.b=null},
+ shoot(){if(this.b)return;const a=-1.57+Math.sin(this.t)*.45;this.b={x:200,y:450,vx:Math.cos(a)*620,vy:Math.sin(a)*620};this.n--;beep(250,.1)},
+ key(k){if(action(k))this.shoot()},tap(){this.shoot()},
+ update(dt){this.t+=dt*(1.6+diff*.8);if(diff)this.h=200+Math.sin(this.t*.4)*diff*60;const b=this.b;if(!b)return;const py=b.y;b.vy+=600*dt;b.x+=b.vx*dt;b.y+=b.vy*dt;
+  if(b.x<12||b.x>388)b.vx*=-1;
+  if(!b.in&&b.vy>0&&py<170&&b.y>=170&&Math.abs(b.x-this.h)<34){b.in=true;score+=100;beep(880,.3,"triangle")}
+  if(b.y>520){this.b=null;if(!this.n)finish()}},
+ draw(){rect(this.h-55,80,110,70,"#ffffff22");rect(this.h-36,168,72,6,"#ff7a2e");if(!this.b){const a=-1.57+Math.sin(this.t)*.45;x.strokeStyle="#ffd25e";x.lineWidth=4;x.beginPath();x.moveTo(200,450);x.lineTo(200+Math.cos(a)*90,450+Math.sin(a)*90);x.stroke()}
+  const b=this.b||{x:200,y:450};circle(b.x,b.y,15,"#ff8f2e");text("Shots "+this.n,60,24,16)}},
+{id:"penalty",name:"Penalty Shootout",cat:"Sports",icon:"⚽",hard:"Easy",desc:"Pick your corner and beat the keeper.",help:"Tap inside the goal, or aim with arrows and press Space. 5 kicks.",
+ init(){this.n=5;this.ax=200;this.ay=170;this.k=200;this.w=0;this.msg=""},
+ shoot(a,b){if(this.w>0||a<50||a>350||b<90||b>260)return;this.ax=a;this.ay=b;this.k=Math.random()<.2+diff*.15?a:[90,200,310][ri(3)];
+  const saved=Math.abs(this.k-a)<50&&b>130;this.msg=saved?"SAVED":"GOAL!";if(!saved)score+=100;this.n--;this.w=1.2;beep(saved?120:700,.3,"triangle")},
+ key(k){const a=arrow(k);if(a&&this.w<=0){this.ax=Math.max(60,Math.min(340,this.ax+a[0]*35));this.ay=Math.max(100,Math.min(250,this.ay+a[1]*30))}if(action(k))this.shoot(this.ax,this.ay)},
+ tap(a,b){this.shoot(a,b)},
+ update(dt){if(this.w>0&&(this.w-=dt)<=0){this.msg="";this.k=200;if(!this.n)finish()}},
+ draw(){rect(0,270,400,230,"#1d7a40");x.strokeStyle="#fff";x.lineWidth=6;x.strokeRect(50,90,300,180);text("🧤",this.k,200,52);
+  if(this.w>0)text("⚽",this.ax,this.ay,32);else{text("⚽",200,420,36);circle(this.ax,this.ay,7,"#ffd25e")}text(this.msg,200,340,40,"#ffd25e");text("Kicks "+this.n,60,24,16)}},
+{id:"2048",name:"2048 Challenge",cat:"Puzzle",icon:"🔢",hard:"Hard",desc:"Merge matching tiles to reach 2048.",help:"Arrows, WASD or swipe. Harder levels spawn more 4s.",
+ init(){this.g=Array(16).fill(0);this.add();this.add()},
+ add(){const e=this.g.map((v,i)=>v?-1:i).filter(i=>i>=0);if(e.length)this.g[e[ri(e.length)]]=Math.random()<.1+diff*.15?4:2},
+ key(k){const a=arrow(k);if(!a)return;const [dx,dy]=a;let moved=false;
+  for(let l=0;l<4;l++){const idx=[0,1,2,3].map(i=>{const p=dx>0||dy>0?3-i:i;return dx?l*4+p:p*4+l}),v=idx.map(i=>this.g[i]).filter(Boolean);
+   for(let i=0;i<v.length-1;i++)if(v[i]===v[i+1]){v[i]*=2;score+=v[i];v.splice(i+1,1);beep(300+Math.log2(v[i])*60,.08)}
+   idx.forEach((c,i)=>{if(this.g[c]!==(v[i]||0))moved=true;this.g[c]=v[i]||0})}
+  if(moved)this.add();
+  if(this.g.includes(2048))finish(true);else if(!this.g.some((v,i)=>!v||(i%4<3&&v===this.g[i+1])||v===this.g[i+4]))finish()},
+ draw(){this.g.forEach((v,i)=>{const a=14+(i%4)*94,b=64+(i/4|0)*94;rect(a,b,88,88,v?`hsl(${260-Math.log2(v)*24},70%,45%)`:"#ffffff14");if(v)text(v,a+44,b+44,v>999?26:32)})}},
+{id:"memory",name:"Memory Match",cat:"Puzzle",icon:"🃏",hard:"Easy",desc:"Find every pair in as few turns as you can.",help:"Tap cards, or use arrows and Space.",
+ init(){const n=[6,8,10][diff],s=["🍎","🚀","🐼","🎸","⚽","🌙","🎲","🔥","🐙","👑"].slice(0,n);this.c=[...s,...s].sort(()=>Math.random()-.5).map(v=>({v}));this.open=[];this.w=0;this.turns=0;this.sel=0},
+ flip(i){const c=this.c[i];if(!c||c.up||this.w>0)return;c.up=true;this.open.push(c);beep(500,.08);if(this.open.length===2){this.turns++;this.w=.7}},
+ key(k){const a=arrow(k);if(a)this.sel=(this.sel+a[0]+a[1]*4+this.c.length)%this.c.length;if(action(k))this.flip(this.sel)},
+ tap(a,b){const col=Math.floor((a-14)/94),row=Math.floor((b-44)/90);if(col>=0&&col<4&&row>=0)this.flip(this.sel=row*4+col)},
+ update(dt){if(this.w>0&&(this.w-=dt)<=0){const [p,q]=this.open;if(p.v!==q.v)p.up=q.up=false;else beep(900,.2,"triangle");this.open=[];
+   if(this.c.every(c=>c.up)){score=Math.max(100,this.c.length*100-this.turns*20);finish(true)}}},
+ draw(){this.c.forEach((c,i)=>{const a=14+(i%4)*94,b=44+(i/4|0)*90;rect(a,b,88,82,c.up?"#eef1ff":"#3b47a8");if(i===this.sel){x.strokeStyle="#ffd25e";x.lineWidth=3;x.strokeRect(a,b,88,82)}text(c.up?c.v:"?",a+44,b+42,36)});text("Turns "+this.turns,200,22,16)}},
+{id:"treasure",name:"Treasure Hunter",cat:"Adventure",icon:"💎",hard:"Medium",desc:"Use distance clues to dig up 4 chests.",help:"Tap to dig, or arrows and Space. A number is the steps to the nearest hidden chest.",
+ init(){this.t=[];while(this.t.length<4){const i=ri(64);if(!this.t.includes(i))this.t.push(i)}this.g={};this.n=[28,22,17][diff];this.sel=0},
+ dig(i){if(i in this.g)return;this.n--;const found=this.t.indexOf(i);
+  if(found>=0){this.t.splice(found,1);this.g[i]="💎";score+=250;beep(900,.3,"triangle")}else{this.g[i]=Math.min(...this.t.map(t=>Math.abs(t%8-i%8)+Math.abs((t/8|0)-(i/8|0))));beep(200,.08)}
+  if(!this.t.length){score+=this.n*50;finish(true)}else if(!this.n)finish()},
+ key(k){const a=arrow(k);if(a)this.sel=(this.sel+a[0]+a[1]*8+64)%64;if(action(k))this.dig(this.sel)},
+ tap(a,b){const col=Math.floor(a/50),row=Math.floor((b-60)/50);if(row>=0&&row<8)this.dig(this.sel=row*8+col)},
+ draw(){for(let i=0;i<64;i++){const a=(i%8)*50,b=60+(i/8|0)*50;rect(a+2,b+2,46,46,i in this.g?"#4a3a28":"#b98a4a");if(i===this.sel){x.strokeStyle="#fff";x.lineWidth=3;x.strokeRect(a+2,b+2,46,46)}if(i in this.g)text(this.g[i],a+25,b+25,22)}text(`Digs ${this.n} · Chests left ${this.t.length}`,200,30,16)}}
+];
+
+/* ===== Dashboard ===== */
+const app=document.getElementById("app");
+let query="",cat="All",toastT;
+function toast(t){const el=document.getElementById("toast");el.textContent=t;el.style.display="block";clearTimeout(toastT);toastT=setTimeout(()=>el.style.display="none",2200)}
+const btn=(t,a,v="",c="")=>`<button class="${c}" data-a="${a}" data-v="${v}">${t}</button>`;
+const card=g=>`<article class="card glass"><div class="thumb" style="background:linear-gradient(135deg,hsl(${GAMES.indexOf(g)*47},70%,45%),var(--b))">${g.icon}</div><h3>${g.name}</h3><small>${g.cat} · ${g.hard} · Best ${S.best[g.id]||0}</small><p>${g.desc}</p><div class="row">${btn("Play Now","open",g.id,"main")}<button data-a="fav" data-v="${g.id}" aria-label="Favorite">${S.fav.includes(g.id)?"★":"☆"}</button></div></article>`;
+const section=(title,list)=>list.length?`<h2>${title}</h2><div class="grid">${list.map(card).join("")}</div>`:"";
+function library(){
+ const match=GAMES.filter(g=>(cat==="All"||g.cat===cat)&&g.name.toLowerCase().includes(query)),browsing=cat==="All"&&!query,byId=ids=>ids.map(i=>GAMES.find(g=>g.id===i)).filter(Boolean);
+ document.getElementById("lib").innerHTML=(browsing?section("Featured",byId(["space","2048"]))+section("Favorites",byId(S.fav))+section("Recently played",byId(S.recent.slice(0,4)))+section("Your most played",byId(Object.keys(S.plays).sort((a,b)=>S.plays[b]-S.plays[a]).slice(0,4))):"")+(section(browsing?"All games":"Results",match)||"<h2>No games match that search.</h2>");
+}
+function home(){
+ state="";game=null;
+ app.innerHTML=`<header><h1>MASTER ARCADE</h1><div>${btn("Profile","profile")}${btn(S.mute?"🔇":"🔊","mute")}${S.daily===new Date().toDateString()?"":btn("🎁 Daily 100 coins","daily","","main")}</div></header><p>${S.name.replace(/</g,"&lt;")} · Level ${level()} · ${S.xp} XP · 🪙 ${S.coins}</p><input id="search" placeholder="Search games" value="${query.replace(/"/g,"&quot;")}"><div>${["All","Sports","Action","Puzzle","Adventure"].map(c=>btn(c,"cat",c,c===cat?"on":"")).join("")}</div><div id="lib"></div>`;
+ library();
+}
+function profile(){
+ app.innerHTML=`${btn("← Back","home")}<h2>Profile</h2><div class="glass"><label>Name <input id="name" maxlength="16" value="${S.name.replace(/"/g,"&quot;")}"></label><p>Level ${level()}, ${S.xp} XP, 🪙 ${S.coins}, ${total()} games played</p></div><h2>Achievements</h2><div class="glass">${ACH.map(a=>`<p>${S.ach.includes(a[0])?"🏆":"🔒"} ${a[0]}</p>`).join("")}</div><h2>Themes</h2>${THEMES.map((t,i)=>btn(t[0]+(S.themes.includes(i)?"":" 🪙"+t[1]),"theme",i,i===S.theme?"on":"")).join("")}<h2>History</h2><div class="glass">${S.hist.map(h=>`<p>${h}</p>`).join("")||"<p>Play a game to start your history.</p>"}</div>`;
+}
+
+/* ===== Game shell: start, pause, restart, game over ===== */
+function open(id){
+ cur=GAMES.find(g=>g.id===id);
+ app.innerHTML=`<header>${btn("← Games","home")}<b>${cur.name}</b><div>${btn("Pause","pause")}${btn("Restart","start")}</div></header><div id="stage"><canvas width="400" height="500"></canvas><div id="over"></div></div>`;
+ cv=app.querySelector("canvas");x=cv.getContext("2d");
+ cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);ptr=pos(e);ptr.sx=ptr.x;ptr.sy=ptr.y;if(state==="play"&&game.tap)game.tap(ptr.x,ptr.y)};
+ cv.onpointermove=e=>{if(ptr)Object.assign(ptr,pos(e))};
+ cv.onpointerup=()=>{if(ptr&&state==="play"&&cur.id==="2048"){const dx=ptr.x-ptr.sx,dy=ptr.y-ptr.sy;if(Math.hypot(dx,dy)>30)game.key(Math.abs(dx)>Math.abs(dy)?dx>0?"ArrowRight":"ArrowLeft":dy>0?"ArrowDown":"ArrowUp")}ptr=null};
+ cv.onpointercancel=()=>ptr=null;
+ reset();state="ready";ready();
+}
+const pos=e=>{const r=cv.getBoundingClientRect();return{x:(e.clientX-r.left)*400/r.width,y:(e.clientY-r.top)*500/r.height}};
+function overlay(h){const o=document.getElementById("over");o.style.display=h?"flex":"none";o.innerHTML=h}
+function ready(){overlay(`<h2>${cur.icon} ${cur.name}</h2><p>${cur.help}</p><div>${["Easy","Normal","Hard"].map((d,i)=>btn(d,"diff",i,i===diff?"on":"")).join("")}</div>${btn("Start","start","","main")}`)}
+function reset(){score=0;keys={};ptr=null;game=Object.create(cur);game.init()}
+function start(){reset();state="play";overlay("");beep(600,.15)}
+function pause(){if(state==="play"){state="pause";overlay(`<h2>Paused</h2>${btn("Resume","resume","","main")}${btn("Restart","start")}`)}else if(state==="pause")resume()}
+function resume(){state="play";keys={};overlay("")}
+function finish(won){
+ if(state!=="play")return;state="over";
+ const best=score>(S.best[cur.id]||0),xp=Math.min(100,10+Math.floor(score/20));
+ if(best)S.best[cur.id]=score;S.xp+=xp;S.coins+=Math.ceil(xp/2);S.plays[cur.id]=(S.plays[cur.id]||0)+1;
+ S.recent=[cur.id,...S.recent.filter(i=>i!==cur.id)].slice(0,6);S.hist=[`${cur.name}: ${score} (${["Easy","Normal","Hard"][diff]})`,...S.hist].slice(0,10);
+ for(const [n,test] of ACH)if(!S.ach.includes(n)&&test()){S.ach.push(n);S.coins+=50;toast("🏆 "+n+" +50 coins")}
+ save();beep(won?880:150,.6,"triangle");
+ overlay(`<h2>${won?"You win!":"Game over"}</h2><p>Score ${score}${best?" · New best!":""}</p><p>+${xp} XP, +${Math.ceil(xp/2)} coins</p>${btn("Play again","start","","main")}${btn("Change difficulty","ready")}${btn("All games","home")}`);
+}
+
+/* ===== Events and loop ===== */
+const actions={home,profile,open,start,pause,resume,
+ ready(){reset();state="ready";ready()},diff(v){diff=+v;reset();ready()},
+ cat(v){cat=v;home()},fav(v){S.fav=S.fav.includes(v)?S.fav.filter(i=>i!==v):[...S.fav,v];save();library()},
+ mute(){S.mute=!S.mute;save();home()},
+ daily(){const d=new Date().toDateString();if(S.daily!==d){S.daily=d;S.coins+=100;save();toast("+100 coins")}home()},
+ theme(v){const i=+v;if(!S.themes.includes(i)){if(S.coins<THEMES[i][1]){toast("Not enough coins yet");return}S.coins-=THEMES[i][1];S.themes.push(i)}S.theme=i;save();theme();profile()}};
+app.addEventListener("click",e=>{const b=e.target.closest("[data-a]");if(!b)return;beep(520,.05,"sine");b.blur();actions[b.dataset.a](b.dataset.v)});
+app.addEventListener("input",e=>{if(e.target.id==="search"){query=e.target.value.toLowerCase();library()}if(e.target.id==="name"){S.name=e.target.value||"Player";save()}});
+addEventListener("keydown",e=>{if(!game)return;if(e.code==="Space"||e.code.startsWith("Arrow"))e.preventDefault();if(e.code==="Escape"||e.code==="KeyP"){pause();return}keys[e.code]=true;if(state==="play"&&!e.repeat&&game.key)game.key(e.code)});
+addEventListener("keyup",e=>keys[e.code]=false);
+document.addEventListener("visibilitychange",()=>{if(document.hidden&&state==="play")pause()});
+let last=0;
+function loop(t){
+ const dt=Math.min(.033,(t-last)/1000||0);last=t;
+ try{if(game){if(state==="play"&&game.update)game.update(dt);if(game){x.clearRect(0,0,400,500);game.draw();if(!["2048","memory","treasure"].includes(cur.id))text("Score "+score,200,24,20);else if(cur.id==="2048")text("Score "+score,200,30,22)}}}
+ catch(e){console.error(e);toast("That game hit an error");home()}
+ requestAnimationFrame(loop);
+}
+theme();home();requestAnimationFrame(loop);
+</script>
+</body>
+</html>
